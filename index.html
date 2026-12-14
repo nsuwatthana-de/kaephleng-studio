@@ -213,7 +213,8 @@ textarea{width:100%;height:100px;background:#0c0e11;color:#cfd6e2;border:1px sol
   <button class="btn acc" id="dlBtn" disabled>⬇ ส่งออก MIDI + XML</button>
   <button class="btn" id="sibBtn" disabled title="ไฟล์ .mxl (MusicXML แบบบีบอัด) เปิดใน Sibelius แล้ว Save เป็น .sib">🎼 ส่งออกไป Sibelius</button>
   <button class="btn acc hide" id="installBtn" title="ติดตั้งเป็นแอปบนเครื่อง ใช้ได้แม้ไม่มีเน็ต">⤓ ติดตั้งแอป</button>
-  <input id="file" type="file" accept="audio/*,video/*" class="hide">
+  <input id="file" type="file" accept="audio/*,video/*,.mp3,.m4a,.aac,.wav,.aif,.aiff,.flac,.ogg,.opus,.caf,.mp4,.mov,.m4v,.webm" class="hide">
+  <script>/* iPhone/iPad Files app greys out mp3s that don't match accept exactly: let iOS pick any file, the decoder checks it */if(/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1))document.getElementById('file').removeAttribute('accept');</script>
 </header>
 
 <div class="app">
@@ -708,7 +709,7 @@ $('file').onchange=async e=>{
     REC={samples:mono,sr:buf.sampleRate,t0:null};
     await runAnalysis();
     if(buf.length>maxLen)status($('status').textContent+' · ใช้แค่ 5 นาทีแรก');
-  }catch(err){status('เปิดไฟล์นี้ไม่ได้ ลองไฟล์ mp3, m4a หรือ wav',true);}
+  }catch(err){status('เปิดไฟล์นี้ไม่ได้ (ไม่ใช่ไฟล์เสียง หรือเบราว์เซอร์อ่านไม่ได้) ลองไฟล์ mp3, m4a หรือ wav',true);}
 };
 $('demoBtn').onclick=async()=>{
   stopPlay();const sr=32000;const d=makeDemo(inst(),S.bpm,sr);
@@ -1252,7 +1253,7 @@ $('file').onchange=async e=>{
     REC={samples:mix,sr:buf.sampleRate,t0:null};renderSep();
     await runAnalysis();
     if(buf.length>n)status($('status').textContent+' · ใช้แค่ 5 นาทีแรก');
-  }catch(err){status('เปิดไฟล์นี้ไม่ได้ ลองไฟล์ mp3, m4a หรือ wav',true);}
+  }catch(err){status('เปิดไฟล์นี้ไม่ได้ (ไม่ใช่ไฟล์เสียง หรือเบราว์เซอร์อ่านไม่ได้) ลองไฟล์ mp3, m4a หรือ wav',true);}
 };
 
 // stereo demo: melody in the centre, chords & arpeggio panned, bass and drums
