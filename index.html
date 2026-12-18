@@ -901,7 +901,9 @@ function renderStaff(){
   const bass=I.clef==='F',bottomStep=bass?18:30,midStep=bottomStep+4,topStep=bottomStep+8;
   const KS=(KW>0?[38,35,39,36,33,37,34]:[34,37,33,36,32,35,31]).map(s=>bass?s-14:s);
   const left0=40+ksW+26,leftN=40+ksW+8;
-  const mpr=Math.max(1,Math.floor((W-left0)/200)),rows=Math.ceil(MEAS.length/mpr),rowH=150,top=60;
+  // bar width follows how busy the bars are, so a phone still shows 2+ bars per line
+  const busy=Math.max(4,...MEAS.map(x=>x.length)),barW=Math.min(200,Math.max(110,busy*16+20));
+  const mpr=Math.max(1,Math.floor((W-left0)/barW)),rows=Math.ceil(MEAS.length/mpr),rowH=150,top=60;
   const secAt={};for(const s of SECT)if(s.label!=='พัก')secAt[s.start]=s.label;
   const H=HH+rows*rowH+6,tf='font-family="Sarabun,\'Noto Sans Thai\',sans-serif"';
   let g=`<svg xmlns="http://www.w3.org/2000/svg" style="display:block;width:100%;height:auto" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="serif">`;
@@ -1138,27 +1140,32 @@ async function getModel(){
   try{cache=await caches.open('kaephleng-demucs-v1');const hit=await cache.match(MODEL);if(hit){postMessage({type:'stage',s:'cache'});return new Uint8Array(await hit.arrayBuffer());}}catch(e){cache=null;}
   postMessage({type:'stage',s:'dl'});
   const r=await fetch(MODEL);if(!r.ok)throw new Error('ดาวน์โหลดโมเดลไม่ได้ (HTTP '+r.status+')');
-  const total=+r.headers.get('Content-Length')||172e6,rd=r.body.getReader(),parts=[];let got=0,last=0;
-  for(;;){const x=await rd.read();if(x.done)break;parts.push(x.value);got+=x.value.length;if(got-last>2e6){last=got;postMessage({type:'dl',got:got,total:total});}}
-  const buf=new Uint8Array(got);let o=0;for(const p of parts){buf.set(p,o);o+=p.length;}
-  if(cache){try{await cache.put(MODEL,new Response(buf.slice(),{headers:{'Content-Type':'application/octet-stream'}}));}catch(e){}}
+  // write straight into one buffer: phones run out of memory if the model is held twice
+  const cl=+r.headers.get('Content-Length')||0,total=cl||172e6,rd=r.body.getReader();
+  let buf=new Uint8Array(cl||180e6),got=0,last=0;
+  for(;;){const x=await rd.read();if(x.done)break;
+    if(got+x.value.length>buf.length){const nb=new Uint8Array(Math.ceil((got+x.value.length)*1.2));nb.set(buf.subarray(0,got));buf=nb;}
+    buf.set(x.value,got);got+=x.value.length;if(got-last>2e6){last=got;postMessage({type:'dl',got:got,total:total});}}
+  if(got<buf.length)buf=buf.slice(0,got);
+  if(cache){try{await cache.put(MODEL,new Response(buf,{headers:{'Content-Type':'application/octet-stream'}}));}catch(e){}}
   return buf;
 }
 self.onmessage=async function(e){
   try{
-    const L=e.data.L,R=e.data.R,n=L.length;
+    const L=e.data.L,R=e.data.R,n=L.length,keep=e.data.keep||[0,1,2,3];
     postMessage({type:'stage',s:'lib'});
     const ort=await import(ORT+'ort.webgpu.min.mjs');
     ort.env.wasm.wasmPaths=ORT;
     ort.env.wasm.numThreads=self.crossOriginIsolated?Math.min(4,navigator.hardwareConcurrency||1):1;
     const dw=await import(DW);
-    const model=await getModel();
+    let model=await getModel();
     postMessage({type:'stage',s:'init'});
     let sess=null,ep='wasm';
-    if(navigator.gpu){try{const ad=await navigator.gpu.requestAdapter();if(ad){sess=await ort.InferenceSession.create(model.slice(),{executionProviders:['webgpu'],graphOptimizationLevel:'basic'});ep='webgpu';}}catch(err){sess=null;}}
-    if(!sess){ep='wasm';sess=await ort.InferenceSession.create(model,{executionProviders:['wasm'],graphOptimizationLevel:'basic'});}
+    if(navigator.gpu){try{const ad=await navigator.gpu.requestAdapter();if(ad){sess=await ort.InferenceSession.create(model,{executionProviders:['webgpu'],graphOptimizationLevel:'basic'});ep='webgpu';}}catch(err){sess=null;}}
+    if(!sess){ep='wasm';sess=await ort.InferenceSession.create(model,{executionProviders:['wasm'],graphOptimizationLevel:'basic',enableCpuMemArena:false});}
+    model=null; // the session has its own copy
     const stride=Math.floor(SEG*0.75),fade=SEG-stride,nSeg=n<=SEG?1:Math.ceil((n-SEG)/stride)+1;
-    const out=[0,1,2,3].map(function(){return new Float32Array(n);}),wt=new Float32Array(n);
+    const out=[0,1,2,3].map(function(t){return keep.indexOf(t)>=0?new Float32Array(n):null;}),wt=new Float32Array(n);
     for(let s=0;s<nSeg;s++){
       const st=s*stride,len=Math.min(SEG,n-st),t0=performance.now();
       const sl=new Float32Array(SEG),sr=new Float32Array(SEG);sl.set(L.subarray(st,st+len));sr.set(R.subarray(st,st+len));
@@ -1171,23 +1178,28 @@ self.onmessage=async function(e){
       if(!td)throw new Error('โมเดลไม่ส่งผลลัพธ์ที่คาดไว้');
       const specs=fd?dw.standaloneMask(fd):null;
       for(let t=0;t<4;t++){
-        const fo=specs?dw.standaloneIspec(specs[t],SEG):null,o=out[t],b0=t*2*S,b1=b0+S;
+        if(!out[t]&&t!==0)continue;
+        const fo=out[t]&&specs?dw.standaloneIspec(specs[t],SEG):null,o=out[t],b0=t*2*S,b1=b0+S;
         for(let i=0;i<len;i++){
           const a=st>0?Math.min(1,(i+1)/fade):1,z=st+len<n?Math.min(1,(len-i)/fade):1,w=a<z?a:z;
           let v=td[b0+i]+td[b1+i];if(fo)v+=fo.left[i]+fo.right[i];
-          o[st+i]+=0.5*v*w;if(t===0)wt[st+i]+=w;}
+          if(o)o[st+i]+=0.5*v*w;if(t===0)wt[st+i]+=w;}
       }
       for(const k of sess.outputNames){try{res[k].dispose();}catch(err){}}
       postMessage({type:'prog',done:s+1,total:nSeg,ms:performance.now()-t0,ep:ep});
     }
-    for(let i=0;i<n;i++){const w=wt[i];if(w>0)for(let t=0;t<4;t++)out[t][i]/=w;}
-    postMessage({type:'done',ep:ep,drums:out[0],bass:out[1],other:out[2],vocals:out[3]},out.map(function(x){return x.buffer;}));
+    for(let i=0;i<n;i++){const w=wt[i];if(w>0)for(let t=0;t<4;t++)if(out[t])out[t][i]/=w;}
+    postMessage({type:'done',ep:ep,drums:out[0],bass:out[1],other:out[2],vocals:out[3]},out.filter(Boolean).map(function(x){return x.buffer;}));
   }catch(err){postMessage({type:'error',msg:String(err&&err.message||err)});}
 };`;
 var SEPMODE='ai';try{SEPMODE=localStorage.getItem('ntx-sepmode')||'ai';}catch(e){}
+const IOS=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const AI_IOS_SEC=180; // iPhone/iPad close a tab that uses too much memory: only separate the first 3 minutes there
+// if the page died during AI separation last time (phone ran out of memory), switch to the fast method
+var AI_CRASHED=false;try{if(localStorage.getItem('ntx-ai-running')){localStorage.removeItem('ntx-ai-running');AI_CRASHED=true;SEPMODE='dsp';localStorage.setItem('ntx-sepmode','dsp');}}catch(e){}
 var AIWK=null;
 const SEPHINT={
-  ai:'แยกด้วย AI (HTDemucs ของ Meta) ทำงานในเบราว์เซอร์ทั้งหมด ไม่ส่งเสียงออกไปไหน ได้ 4 แทร็ก: เสียงร้อง ทำนอง/เครื่องอื่น (เครื่องเป่ามักอยู่แทร็กนี้) เบส และกลอง ใช้ได้กับไฟล์โมโนด้วย ครั้งแรกต้องดาวน์โหลดโมเดลประมาณ 172 MB (เก็บไว้ในเครื่อง ครั้งต่อไปไม่ต้องโหลดใหม่) เร็วมากถ้าเบราว์เซอร์รองรับ WebGPU (Chrome/Edge รุ่นใหม่) ถ้าไม่รองรับจะใช้ CPU ซึ่งช้ากว่ามาก',
+  ai:'แยกด้วย AI (HTDemucs ของ Meta) ทำงานในเบราว์เซอร์ทั้งหมด ไม่ส่งเสียงออกไปไหน ได้ 4 แทร็ก: เสียงร้อง ทำนอง/เครื่องอื่น (เครื่องเป่ามักอยู่แทร็กนี้) เบส และกลอง ใช้ได้กับไฟล์โมโนด้วย บน iPhone/iPad แยกเฉพาะ 3 นาทีแรกเพื่อไม่ให้แอปปิดเพราะหน่วยความจำไม่พอ ครั้งแรกต้องดาวน์โหลดโมเดลประมาณ 172 MB (เก็บไว้ในเครื่อง ครั้งต่อไปไม่ต้องโหลดใหม่) เร็วมากถ้าเบราว์เซอร์รองรับ WebGPU (Chrome/Edge รุ่นใหม่) ถ้าไม่รองรับจะใช้ CPU ซึ่งช้ากว่ามาก',
   dsp:'แยกด้วยการคำนวณเสียง ไม่ได้ใช้ AI: ดึงเสียงที่อยู่ "ตรงกลาง" ของไฟล์สเตอริโอ (ส่วนใหญ่คือเสียงร้องหรือเครื่องโซโล่) ออกมา แล้วลดเสียงกลอง เสร็จในไม่กี่วินาที ได้ผลดีกับเพลงที่อัดในสตูดิโอ แต่อาจยังมีเสียงอื่นติดมาบ้าง'};
 function renderSepMode(){
   document.querySelectorAll('#sepMode button').forEach(b=>{b.classList.toggle('on',b.dataset.mode===SEPMODE);b.disabled=!!AIWK;});
@@ -1202,8 +1214,9 @@ async function runAiSeparation(){
   try{
     if(!window.Worker)throw new Error('no worker');
     sepMsg('กำลังเตรียมเสียง…');bar.style.width='2%';
-    const to=44100,ch=await resampleTo(ORIG.mono?[ORIG.mix]:[ORIG.L,ORIG.R],ORIG.sr,to);
-    const L=ch[0],R=ch[1]||ch[0].slice();
+    const to=44100,cut=a=>IOS&&a.length>ORIG.sr*AI_IOS_SEC?a.subarray(0,ORIG.sr*AI_IOS_SEC):a;
+    const ch=await resampleTo(ORIG.mono?[cut(ORIG.mix)]:[cut(ORIG.L),cut(ORIG.R)],ORIG.sr,to);
+    const L=ch[0],R=ORIG.mono?ch[0]:ch[1];
     url=URL.createObjectURL(new Blob([AI_SRC],{type:'text/javascript'}));
     wk=new Worker(url,{type:'module'});AIWK=wk;$('sepCancel').classList.remove('hide');renderSepMode();
     let avg=0;
@@ -1216,9 +1229,11 @@ async function runAiSeparation(){
           sepMsg('AI กำลังแยกเสียง ช่วงที่ '+d.done+'/'+d.total+' ('+(d.ep==='webgpu'?'ใช้การ์ดจอ':'ใช้ CPU')+')'+(d.done<d.total?' · เหลือ'+fmtMin(avg*(d.total-d.done)/1000):''));}
         else if(d.type==='error')bad(new Error(d.msg));
         else if(d.type==='done')ok(d);};
-      wk.postMessage({L,R},[L.buffer].concat(R.buffer===L.buffer?[]:[R.buffer]));
+      try{localStorage.setItem('ntx-ai-running','1');}catch(e){}
+      // phones keep only the stems used for transcription (ทำนอง/เครื่องอื่น + เสียงร้อง) to save memory
+      wk.postMessage({L,R,keep:IOS?[2,3]:[0,1,2,3]},[L.buffer].concat(R.buffer===L.buffer?[]:[R.buffer]));
     });
-    STEMS={sr:to,mode:'ai',keys:['vocals','other','bass','drums'],vocals:res.vocals,other:res.other,bass:res.bass,drums:res.drums};
+    STEMS={sr:to,mode:'ai',keys:['vocals','other','bass','drums'].filter(k=>res[k]),vocals:res.vocals,other:res.other,bass:res.bass,drums:res.drums};
     bar.style.width='100%';
     const pick=(window.HS&&HS.on)||rms(res.vocals)<0.35*rms(res.other)?'other':'vocals';
     sepMsg('แยกด้วย AI เสร็จ'+(res.ep==='webgpu'?' (การ์ดจอ)':' (CPU)')+' · กำลังแกะโน้ตจาก "'+AI_NAME[pick]+'"'+(pick==='other'?(window.HS&&HS.on?' (เครื่องเป่ามักอยู่แทร็กนี้)':' เพราะเพลงนี้แทบไม่มีเสียงร้อง'):'')+' เปลี่ยนแทร็กได้ด้านล่าง');
@@ -1234,10 +1249,12 @@ async function runAiSeparation(){
   }
   $('sepBtn').disabled=!ORIG;renderSep(true);
 }
-function endAi(wk,url){if(wk)wk.terminate();if(url)URL.revokeObjectURL(url);AIWK=null;$('sepCancel').classList.add('hide');renderSepMode();}
+function endAi(wk,url){try{localStorage.removeItem('ntx-ai-running');}catch(e){}if(wk)wk.terminate();if(url)URL.revokeObjectURL(url);AIWK=null;$('sepCancel').classList.add('hide');renderSepMode();}
 $('sepCancel').onclick=()=>{if(!AIWK)return;const w=AIWK;w.onmessage=null;if(w.onerror)w.onerror({message:'cancel'});};
 function runSeparation(){return SEPMODE==='ai'?runAiSeparation():runDspSeparation();}
 $('sepBtn').onclick=runSeparation;
+window.addEventListener('pagehide',()=>{if(AIWK)try{localStorage.removeItem('ntx-ai-running');}catch(e){}});
+if(AI_CRASHED)setTimeout(()=>{renderSep();status('ครั้งก่อนแอปปิดไประหว่างแยกเสียงด้วย AI (หน่วยความจำเครื่องไม่พอ) จึงเปลี่ยนเป็นวิธี "คำนวณเสียง (เร็ว)" ให้ ลอง AI อีกครั้งได้ หรือใช้ AI บนคอมพิวเตอร์จะเสถียรกว่า',true);},300);
 
 
 // file import keeps both stereo channels
